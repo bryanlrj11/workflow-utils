@@ -1,0 +1,86 @@
+name: predict
+
+on:
+  schedule:
+    - cron: "25 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      source:
+        default: ""
+      publish:
+        description: "push the new reports to the source repository"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: predict
+  cancel-in-progress: false
+
+jobs:
+  run:
+    # manual dispatch always; the timer only while PREDICT_ENABLED is true
+    if: github.event_name == 'workflow_dispatch' || vars.PREDICT_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Fetch
+        env:
+          DEPLOY_KEY: ${{ secrets.SOURCE_KEY }}
+        run: bash scripts/fetch.sh "${{ secrets.SOURCE_REPO }}" src p
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: src/deploy/jobs/p.txt
+
+      - name: Restore state
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/state.sh restore "$RUNNER_TEMP/state-in.bin"
+
+      - name: Run
+        working-directory: src
+        env:
+          COCKROACH_DSN: ${{ secrets.COCKROACH_DSN }}
+          BUNDLE_KEY: ${{ secrets.BUNDLE_KEY }}
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+          STATE_IN: ${{ runner.temp }}/state-in.bin
+          STATE_OUT: ${{ runner.temp }}/state.bin
+          GH_TOKEN: ${{ github.token }}
+          PYTHONUNBUFFERED: "1"
+        run: |
+          if bash deploy/jobs/predict.sh > "$RUNNER_TEMP/run.log" 2>&1; then
+            echo "ok"
+          else
+            echo "failed ($?)"
+            exit 1
+          fi
+
+      - name: Keep state
+        uses: actions/upload-artifact@v6
+        with:
+          name: state
+          path: ${{ runner.temp }}/state.bin
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Publish
+        if: >-
+          (github.event_name == 'schedule' && vars.PREDICT_PUBLISH == 'true')
+          || (github.event_name == 'workflow_dispatch' && inputs.publish)
+        env:
+          DEPLOY_KEY: ${{ secrets.PUSH_KEY }}
+        run: bash scripts/publish.sh "${{ secrets.SOURCE_REPO }}" src/reports
+
+      - name: Report
+        if: failure()
+        env:
+          DEPLOY_KEY: ${{ secrets.LOGS_KEY }}
+        run: bash scripts/report.sh "${{ secrets.LOGS_REPO }}" "$RUNNER_TEMP/run.log"
