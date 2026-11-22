@@ -22,8 +22,10 @@ concurrency:
 
 jobs:
   run:
-    # manual dispatch always; the timer only while PREDICT_ENABLED is true
-    if: github.event_name == 'workflow_dispatch' || vars.PREDICT_ENABLED == 'true'
+    # a hand-started dispatch always; the schedule and the Cloudflare timer (source=timer) only while PREDICT_ENABLED is true
+    if: >-
+      (github.event_name == 'workflow_dispatch' && (inputs.source != 'timer' || vars.PREDICT_ENABLED == 'true'))
+      || (github.event_name == 'schedule' && vars.PREDICT_ENABLED == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
@@ -73,7 +75,7 @@ jobs:
 
       - name: Publish
         if: >-
-          (github.event_name == 'schedule' && vars.PREDICT_PUBLISH == 'true')
+          ((github.event_name == 'schedule' || inputs.source == 'timer') && vars.PREDICT_PUBLISH == 'true')
           || (github.event_name == 'workflow_dispatch' && inputs.publish)
         env:
           DEPLOY_KEY: ${{ secrets.PUSH_KEY }}
