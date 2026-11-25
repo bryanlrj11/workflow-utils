@@ -21,11 +21,31 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  run:
-    # a hand-started dispatch always; the schedule and the Cloudflare timer (source=timer) only while PREDICT_ENABLED is true
+  gate:
+    # the schedule and the Cloudflare timer both fire this job: an automatic run goes ahead only when no other run of
+    # this workflow started in the last 5.5 hours (the cron is every 6 h), so the two triggers never run it twice
     if: >-
-      (github.event_name == 'workflow_dispatch' && (inputs.source != 'timer' || vars.PREDICT_ENABLED == 'true'))
-      || (github.event_name == 'schedule' && vars.PREDICT_ENABLED == 'true')
+      vars.PREDICT_ENABLED == 'true'
+      && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.source == 'timer'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      go: ${{ steps.recent.outputs.go }}
+    steps:
+      - id: recent
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          since=$(date -u -d '-330 minutes' +%Y-%m-%dT%H:%M:%SZ)
+          n=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/predict.yml/runs?created=%3E$since" -q "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID and .conclusion != \"cancelled\" and .conclusion != \"skipped\")] | length" || echo 0)
+          echo "go=$([ "$n" -eq 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+  run:
+    needs: gate
+    # a hand-started dispatch always; the schedule and the Cloudflare timer (source=timer) only through the gate
+    if: >-
+      always() && (needs.gate.outputs.go == 'true'
+      || (github.event_name == 'workflow_dispatch' && inputs.source != 'timer'))
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
