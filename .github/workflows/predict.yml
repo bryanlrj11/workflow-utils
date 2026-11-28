@@ -37,7 +37,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           since=$(date -u -d '-330 minutes' +%Y-%m-%dT%H:%M:%SZ)
-          n=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/predict.yml/runs?created=%3E$since" -q "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID and .conclusion != \"cancelled\" and .conclusion != \"skipped\")] | length" || echo 0)
+          # a run the gate skipped still ends "success": count only runs whose `run` job started
+          n=0
+          for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/predict.yml/runs?created=%3E$since"                 -q ".workflow_runs[] | select(.id != $GITHUB_RUN_ID and .conclusion != \"cancelled\") | .id" || true); do
+            ran=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs"                   -q '[.jobs[] | select(.name == "run" and .conclusion != "skipped" and .status != "queued")] | length' || echo 0)
+            n=$((n + ran))
+          done
           echo "go=$([ "$n" -eq 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
   run:
@@ -78,6 +83,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PYTHONUNBUFFERED: "1"
         run: |
+          # resources only (no job output: this log is public), so a runner killed for memory or disk leaves a trace
+          ( while sleep 20; do
+              echo "[res] $(date -u +%H:%M:%S) mem used $(free -m | awk 'NR==2{print $3"/"$2}') MB, swap $(free -m | awk 'NR==3{print $3}') MB, disk free $(df -h . | awk 'NR==2{print $4}'), top $(ps -eo rss=,comm= --sort=-rss | head -1 | awk '{printf "%s %d MB", $2, $1/1024}')"
+            done ) &
           if bash deploy/jobs/predict.sh > "$RUNNER_TEMP/run.log" 2>&1; then
             echo "ok"
           else

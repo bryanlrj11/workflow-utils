@@ -7,7 +7,13 @@ dest=$2
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-id=$(gh run list --workflow predict.yml --status success --limit 1 --json databaseId -q '.[0].databaseId' 2>/dev/null || true)
+# the newest successful run that kept a state (a run the gate skipped ends "success" with no artifact)
+id=""
+for r in $(gh run list --workflow predict.yml --status success --limit 40 --json databaseId -q '.[].databaseId' 2>/dev/null); do
+  if [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$r/artifacts" -q '[.artifacts[] | select(.name == "state" and .expired == false)] | length' 2>/dev/null)" = "1" ]; then
+    id=$r; break
+  fi
+done
 if [ -n "$id" ] && gh run download "$id" -n state -D "$tmp" >/dev/null 2>&1 && [ -f "$tmp/state.bin" ]; then
   mv "$tmp/state.bin" "$dest"
   echo "state from run $id"
